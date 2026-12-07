@@ -47,7 +47,8 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
 
   // Flip (Immelmann half loop / split-S) state
   private flipRemaining = 0;
-  private flipDirection = 1; // +1 = loop up and over, -1 = split-S down and under
+  private flipDirection = 1; // +1 = loop up and over, -1 = dive down and under
+  private flipStartHeading = 0;
   private prevLeft = false;
   private prevRight = false;
 
@@ -128,8 +129,13 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
       this.lastVelocityX = this.body.velocity.x;
       this.lastVelocityY = this.body.velocity.y;
     } else if (this.state === PlaneState.FLYING) {
-      // Flip: press the direction opposite to where you're heading
-      if (this.flipRemaining <= 0 && ((leftPressed && this.facing > 0) || (rightPressed && this.facing < 0))) {
+      // Flip: press the direction opposite to where you're travelling -> half loop,
+      // then keep flying the other way upside down.
+      const travelX = Math.cos(degToRad(this.getWorldAngle()));
+      if (
+        this.flipRemaining <= 0 &&
+        ((leftPressed && travelX > CONFIG.PLANE.FLIP_MIN_TRAVEL_X) || (rightPressed && travelX < -CONFIG.PLANE.FLIP_MIN_TRAVEL_X))
+      ) {
         this.startFlip();
       }
 
@@ -244,7 +250,9 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
     this.updatePropeller();
     this.onCrash?.(this.x, this.y);
 
-    this.spawnCrashPieces(() => this.resetToStart());
+    // The wreck stays on the ground; GameScene calls resetToStart() once the
+    // parachuting pilot has landed.
+    this.spawnCrashPieces(() => undefined);
     return true;
   }
 
@@ -337,6 +345,7 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
       stallImminent: this.stallImminent,
       diving: this.diving,
       flipping: this.flipRemaining > 0,
+      pitchSign: this.facing >= 0 ? 1 : -1,
       color: this.def.color,
       fireCooldownRatio: this.fireCooldownRatio
     };
@@ -344,24 +353,26 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
 
   // ---------------------------------------------------------------------------
 
+
   private startFlip() {
-    // Loop up and over, unless close to the ceiling: then dive under (split-S).
+    // Loop up and over, unless close to the ceiling: then dive under.
     this.flipDirection = this.y < CONFIG.PLANE.FLIP_SPLIT_S_ABOVE_Y ? -1 : 1;
     this.flipRemaining = CONFIG.PLANE.FLIP_DURATION / 1000;
+    this.flipStartHeading = this.heading;
   }
 
   private updateFlip(dt: number) {
     const total = CONFIG.PLANE.FLIP_DURATION / 1000;
-    const step = Math.min(dt, this.flipRemaining);
-    this.heading += this.flipDirection * (180 / total) * step;
-    this.flipRemaining -= step;
+    this.flipRemaining = Math.max(0, this.flipRemaining - dt);
+    // Ease in-out so the half loop starts and ends gently.
+    const t = 1 - this.flipRemaining / total;
+    const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    this.heading = this.flipStartHeading + this.flipDirection * 180 * eased;
+    this.targetHeading = this.heading;
     if (this.flipRemaining <= 0) {
-      // Half loop complete: upside-down heading the other way. Roll upright.
-      const world = this.getWorldAngle();
-      this.facing = -this.facing;
-      this.heading = normalizeAngle(this.facing >= 0 ? world : 180 - world);
+      // Half loop complete: now flying the other way, upside down. No roll.
+      this.heading = normalizeAngle(this.heading);
       this.targetHeading = this.heading;
-      this.flipRemaining = 0;
     }
   }
 
