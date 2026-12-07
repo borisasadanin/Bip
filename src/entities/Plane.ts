@@ -2,12 +2,13 @@ import Phaser from 'phaser';
 import { CONFIG } from '../config';
 import { degToRad, lerpExp, normalizeAngle, wrap } from '../utils/math';
 
-export enum PlaneState {
-  GROUNDED = 'GROUNDED',
-  FLYING = 'FLYING',
-  STALLED = 'STALLED',
-  CRASHED = 'CRASHED'
-}
+export const PlaneState = {
+  GROUNDED: 'GROUNDED',
+  FLYING: 'FLYING',
+  STALLED: 'STALLED',
+  CRASHED: 'CRASHED'
+} as const;
+export type PlaneState = (typeof PlaneState)[keyof typeof PlaneState];
 
 export type PlaneInput = {
   up: boolean;
@@ -17,6 +18,7 @@ export type PlaneInput = {
 };
 
 export class Plane extends Phaser.Physics.Arcade.Sprite {
+  declare body: Phaser.Physics.Arcade.Body;
   public state: PlaneState = PlaneState.GROUNDED;
   public inCloud = false;
   public onCrash?: (x: number, y: number) => void;
@@ -35,7 +37,6 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
   private takeoffGrace = 0;
   private lastVelocityX = 0;
   private lastVelocityY = 0;
-  private groundRunDistance = 0;
   private boostLocked = false;
 
   private propeller?: Phaser.GameObjects.Image;
@@ -137,7 +138,6 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
         this.takeoffGrace = CONFIG.PLANE.TAKEOFF_GRACE_MS / 1000;
         this.heading = CONFIG.PLANE.TAKEOFF_ANGLE;
         this.targetHeading = CONFIG.PLANE.TAKEOFF_ANGLE;
-        this.groundRunDistance = 0;
         this.boostLocked = false;
       } else {
         this.targetHeading = 0;
@@ -301,7 +301,6 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
     this.stallVelocityY = 0;
     this.lastVelocityX = 0;
     this.lastVelocityY = 0;
-    this.groundRunDistance = 0;
     this.boostLocked = false;
   }
 
@@ -331,8 +330,8 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
 
   private spawnCrashPieces(onAllLanded: () => void) {
     const source = this.texture.getSourceImage() as HTMLImageElement | HTMLCanvasElement;
-    const sourceWidth = source.width || this.texture.width;
-    const sourceHeight = source.height || this.texture.height;
+    const sourceWidth = source.width || this.frame.width;
+    const sourceHeight = source.height || this.frame.height;
     const slices = 5;
     const sliceWidth = sourceWidth / slices;
     const sliceDisplayWidth = this.displayWidth / slices;
@@ -346,6 +345,7 @@ export class Plane extends Phaser.Physics.Arcade.Sprite {
     for (let i = 0; i < slices; i += 1) {
       const textureKey = `crash-${this.texture.key}-${this.scene.time.now}-${i}`;
       const canvasTex = this.scene.textures.createCanvas(textureKey, Math.ceil(sliceWidth), sourceHeight);
+      if (!canvasTex) continue;
       const ctx = canvasTex.getContext();
       ctx.drawImage(
         source as CanvasImageSource,

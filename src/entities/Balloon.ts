@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { CONFIG } from '../config';
 
 export class Balloon extends Phaser.Physics.Arcade.Sprite {
+  declare body: Phaser.Physics.Arcade.Body;
   private vx = 0;
   private vy = 0;
   private speedMultiplier = 1;

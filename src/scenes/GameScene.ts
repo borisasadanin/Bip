@@ -79,10 +79,11 @@ export class GameScene extends Phaser.Scene {
     this.hud = new Hud(this);
     this.hud.setScores(this.scores.p1, this.scores.p2);
 
-    this.cursors = this.input.keyboard.createCursorKeys();
-    this.p2Keys = this.input.keyboard.addKeys('W,A,S,D') as { [key: string]: Phaser.Input.Keyboard.Key };
-    this.restartKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
-    this.debugKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ZERO);
+    const keyboard = this.input.keyboard!;
+    this.cursors = keyboard.createCursorKeys();
+    this.p2Keys = keyboard.addKeys('W,A,S,D') as { [key: string]: Phaser.Input.Keyboard.Key };
+    this.restartKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
+    this.debugKey = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ZERO);
 
     // House collision via physics overlap
     this.physics.add.overlap(this.plane1, this.house, () => {
@@ -167,7 +168,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     const toDestroy: Balloon[] = [];
-    this.balloons.children.iterate(child => {
+    this.balloons.getChildren().forEach(child => {
       if (!child) return;
       const balloon = child as Balloon;
       balloon.update(dt, CONFIG.DESIGN_WIDTH);
@@ -471,8 +472,8 @@ export class GameScene extends Phaser.Scene {
     this.isGameOver = true;
 
     this.physics.world.pause();
-    this.plane1.body?.setVelocity(0, 0);
-    this.plane2.body?.setVelocity(0, 0);
+    this.plane1.body.setVelocity(0, 0);
+    this.plane2.body.setVelocity(0, 0);
 
     this.hud.showWinner(winner);
   }
