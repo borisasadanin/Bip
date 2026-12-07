@@ -65,6 +65,7 @@ export class GameScene extends Phaser.Scene {
   private flightStart: Record<PlayerId, number | null> = { p1: null, p2: null };
   private powerups: Record<PlayerId, ActivePowerup | null> = { p1: null, p2: null };
   private fireCooldown: Record<PlayerId, number> = { p1: 0, p2: 0 };
+  private respawnTimers: Partial<Record<PlayerId, Phaser.Time.TimerEvent>> = {};
   private shieldBubbles!: Record<PlayerId, Phaser.GameObjects.Image>;
 
   private env!: Environment;
@@ -97,6 +98,7 @@ export class GameScene extends Phaser.Scene {
     this.flightStart = { p1: null, p2: null };
     this.powerups = { p1: null, p2: null };
     this.fireCooldown = { p1: 0, p2: 0 };
+    this.respawnTimers = {};
     this.celebrateTween = undefined;
     this.loserId = undefined;
   }
@@ -235,6 +237,8 @@ export class GameScene extends Phaser.Scene {
       this.endFlight(id);
       this.clearPowerup(id);
       this.fireCooldown[id] = 0;
+      this.respawnTimers[id]?.remove(false);
+      this.respawnTimers[id] = undefined;
       this.planes[id].resetToStart();
     });
     this.hud.showBanner(`ROUND ${n}`, n === 1 ? 'Pop YOUR colour!' : `First to ${CONFIG.MATCH.SCORE_TO_WIN}`, 1400);
@@ -337,8 +341,18 @@ export class GameScene extends Phaser.Scene {
     this.endFlight(id);
     this.clearPowerup(id);
     this.fx.crash(x, y);
-    this.fx.parachute(x, y, this.planes[id].def.color, CONFIG.GROUND_Y);
+    // A new plane only rolls out once the pilot has landed.
+    this.respawnTimers[id]?.remove(false);
+    this.respawnTimers[id] = this.time.delayedCall(CONFIG.PLANE.RESPAWN_FAILSAFE_MS, () => this.respawn(id));
+    this.fx.parachute(x, y, this.planes[id].def.color, CONFIG.GROUND_Y, () => this.respawn(id));
     this.award(otherPlayer(id), CONFIG.MATCH.CRASH_PENALTY, x, y - 30);
+  }
+
+  private respawn(id: PlayerId) {
+    this.respawnTimers[id]?.remove(false);
+    this.respawnTimers[id] = undefined;
+    if (this.phase === 'matchOver') return;
+    if (this.planes[id].state === 'CRASHED') this.planes[id].resetToStart();
   }
 
   private endFlight(id: PlayerId) {

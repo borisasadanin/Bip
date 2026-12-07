@@ -379,100 +379,427 @@ export class Effects {
   }
 
   // ---------------------------------------------------------------- parachute
-  parachute(x: number, y: number, color: number, groundY: number): void {
-    if (!this.alive) return;
-    const c = this.track(this.scene.add.container(x, y));
-    c.setDepth(D.PLANE + 2);
+  private static readonly CANOPY = { W: 72, H: 44, CX: 36, CY: 36, RX: 32.5, RY: 30, N: 7, DROOP: 3, SCALLOP: 3.2 };
 
-    const canopy = this.scene.add.graphics();
-    canopy.fillStyle(color, 1);
-    canopy.fillEllipse(0, -58, 66, 44);
-    canopy.fillStyle(0xffffff, 1);
-    canopy.fillEllipse(0, -58, 22, 44);
-    canopy.lineStyle(2, 0x222222, 1);
-    canopy.strokeEllipse(0, -58, 66, 44);
-    canopy.lineStyle(1.5, 0x222222, 1);
-    canopy.lineBetween(-30, -50, 0, -8);
-    canopy.lineBetween(30, -50, 0, -8);
-    canopy.lineBetween(0, -36, 0, -8);
-    canopy.setScale(0);
-    canopy.y = -4;
-
-    const pilot = this.scene.add.graphics();
-    pilot.fillStyle(0xf2c9a0, 1);
-    pilot.fillCircle(0, -4, 6); // head
-    pilot.fillStyle(0x5a3b22, 1);
-    pilot.fillRoundedRect(-6, -9, 12, 5, 2); // cap
-    pilot.fillStyle(0x222222, 1);
-    pilot.fillCircle(-2.5, -4, 2.2); // goggles
-    pilot.fillCircle(2.5, -4, 2.2);
-    pilot.fillStyle(color, 1);
-    pilot.fillRoundedRect(-5, 2, 10, 12, 3); // body
-    pilot.fillRect(-7, 0, 14, 3); // scarf
-    pilot.fillTriangle(5, 1, 14, 6, 9, -2); // scarf tail
-    pilot.fillStyle(0x333333, 1);
-    pilot.fillRect(-4, 14, 3, 5);
-    pilot.fillRect(1, 14, 3, 5);
-    c.add([canopy, pilot]);
-    c.setScale(0.2);
-
-    const landY = groundY - 20;
-    const hoverY = y - FX.CHUTE_POP_HEIGHT;
-    this.tween({
-      targets: c,
-      y: hoverY,
-      scale: 1,
-      duration: FX.CHUTE_POP_MS,
-      ease: 'Back.easeOut',
-      onComplete: () => {
-        this.tween({ targets: canopy, scale: 1, duration: FX.CHUTE_OPEN_MS, ease: 'Back.easeOut' });
-        const fall = Math.max(0, landY - hoverY);
-        const ms = (fall / FX.CHUTE_FALL_SPEED) * 1000;
-        const baseX = c.x;
-        this.tween({
-          targets: c,
-          y: landY,
-          duration: Math.max(200, ms),
-          ease: 'Sine.easeInOut',
-          onComplete: () => this.chuteLanded(c, canopy, pilot)
-        });
-        // sway side to side while falling
-        this.counter(Math.max(200, ms), p => {
-          if (!c.scene) return;
-          const phase = (p * Math.max(200, ms)) / FX.CHUTE_SWAY_MS;
-          c.x = baseX + Math.sin(phase * Math.PI * 2) * FX.CHUTE_SWAY;
-          c.angle = Math.cos(phase * Math.PI * 2) * 12;
-        });
-      }
-    });
+  private static mixColor(c: number, to: number, f: number): number {
+    const r = ((c >> 16) & 255) * (1 - f) + ((to >> 16) & 255) * f;
+    const g = ((c >> 8) & 255) * (1 - f) + ((to >> 8) & 255) * f;
+    const b = (c & 255) * (1 - f) + (to & 255) * f;
+    return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
   }
 
-  private chuteLanded(
-    c: Phaser.GameObjects.Container,
-    canopy: Phaser.GameObjects.Graphics,
-    pilot: Phaser.GameObjects.Graphics
+  /** Draw a texture at CHUTE_TEX_SCALE x its display size (scaled down in-game for crisp edges). */
+  private static chuteTex(
+    scene: Phaser.Scene,
+    key: string,
+    w: number,
+    h: number,
+    draw: (g: Phaser.GameObjects.Graphics) => void
   ): void {
-    if (!c.scene) return;
-    c.angle = 0;
-    // canopy flops down, pilot waves (little hops)
-    this.tween({ targets: canopy, scaleY: 0.15, y: 22, scaleX: 1.2, duration: 220, ease: 'Quad.easeOut' });
-    this.tween({ targets: pilot, y: -8, duration: 160, yoyo: true, repeat: 3, ease: 'Sine.easeOut' });
-    this.tween({
-      targets: pilot,
-      angle: { from: -10, to: 10 },
-      duration: 140,
-      yoyo: true,
-      repeat: 4
-    });
-    this.later(FX.CHUTE_LAND_HANG_MS, () => {
-      if (!c.scene) return;
-      this.tween({
-        targets: c,
-        alpha: 0,
-        duration: FX.CHUTE_FADE_MS,
-        onComplete: () => c.destroy()
+    if (scene.textures.exists(key)) return;
+    const S = FX.CHUTE_TEX_SCALE;
+    const g = scene.make.graphics({ x: 0, y: 0 }, false);
+    g.scaleCanvas(S, S);
+    draw(g);
+    g.generateTexture(key, Math.ceil(w * S), Math.ceil(h * S));
+    g.destroy();
+  }
+
+  /** Attachment points of the suspension lines, relative to the canopy rim centre. */
+  private static canopyAttach(): { x: number; y: number }[] {
+    const C = Effects.CANOPY;
+    const pts: { x: number; y: number }[] = [];
+    for (let i = 0; i <= C.N; i++) {
+      const ph = -Math.PI / 2 + (i * Math.PI) / C.N;
+      pts.push({ x: C.RX * Math.sin(ph), y: C.DROOP * Math.cos(ph) - C.DROOP });
+    }
+    return pts;
+  }
+
+  private static ensureChuteTextures(scene: Phaser.Scene, color: number) {
+    const hex = color.toString(16).padStart(6, '0');
+    const keys = { canopy: `chute-canopy-${hex}`, body: `chute-body-${hex}`, scarf: `chute-scarf-${hex}` };
+    const OUT = FX.CHUTE_OUTLINE;
+    const mix = Effects.mixColor;
+    const C = Effects.CANOPY;
+
+    // ---- canopy: dome with gores, shading, gloss, scalloped rim, vent
+    Effects.chuteTex(scene, keys.canopy, C.W, C.H, g => {
+      const rimY = (ph: number) => C.CY + C.DROOP * Math.cos(ph);
+      const P = (ph: number, lat: number) => ({
+        x: C.CX + C.RX * Math.cos(lat) * Math.sin(ph),
+        y: rimY(ph) - C.RY * Math.sin(lat)
       });
+      const goresPts: { x: number; y: number }[][] = [];
+      for (let i = 0; i < C.N; i++) {
+        const p0 = -Math.PI / 2 + (i * Math.PI) / C.N;
+        const p1 = p0 + Math.PI / C.N;
+        const pts: { x: number; y: number }[] = [];
+        for (let k = 0; k <= 8; k++) pts.push(P(p0, (k / 8) * (Math.PI / 2)));
+        for (let k = 7; k >= 0; k--) pts.push(P(p1, (k / 8) * (Math.PI / 2)));
+        for (let k = 1; k < 8; k++) {
+          const f = k / 8;
+          const q = P(p1 + (p0 - p1) * f, 0);
+          q.y -= C.SCALLOP * Math.sin(Math.PI * f);
+          pts.push(q);
+        }
+        goresPts.push(pts);
+        g.fillStyle(i % 2 === 0 ? color : FX.CHUTE_CREAM, 1);
+        g.fillPoints(pts, true, true);
+        // darker toward the edges (sphere shading)
+        const pc = (p0 + p1) / 2;
+        g.fillStyle(0x1d1030, 0.38 * Math.pow(Math.abs(pc) / (Math.PI / 2), 2));
+        g.fillPoints(pts, true, true);
+      }
+      // soft shade under the rim
+      g.fillStyle(0x1d1030, 0.1);
+      g.fillEllipse(C.CX, C.CY + 1, C.RX * 1.6, 5);
+      // Outline as open strokes (closed gore polygons meeting at the pole would
+      // spike out with miter joins): silhouette, seams, scalloped rim.
+      g.lineStyle(1.8, OUT, 1);
+      const silhouette: { x: number; y: number }[] = [];
+      for (let k = 0; k <= 16; k++) silhouette.push(P(-Math.PI / 2, (k / 16) * (Math.PI / 2)));
+      for (let k = 15; k >= 0; k--) silhouette.push(P(Math.PI / 2, (k / 16) * (Math.PI / 2)));
+      g.strokePoints(silhouette, false, false);
+      g.lineStyle(1.3, OUT, 1);
+      for (let i = 1; i < C.N; i++) {
+        const ph = -Math.PI / 2 + (i * Math.PI) / C.N;
+        const seam: { x: number; y: number }[] = [];
+        for (let k = 0; k <= 8; k++) seam.push(P(ph, (k / 8) * (Math.PI / 2) * 0.9));
+        g.strokePoints(seam, false, false);
+      }
+      g.lineStyle(1.8, OUT, 1);
+      goresPts.forEach(pts => g.strokePoints([...pts.slice(16), pts[0]], false, false));
+      // line attachment knobs
+      g.fillStyle(OUT, 1);
+      Effects.canopyAttach().forEach(a => g.fillCircle(C.CX + a.x, C.CY + C.DROOP + a.y, 1.4));
+      // vent
+      g.fillStyle(FX.CHUTE_CREAM, 1);
+      g.fillEllipse(C.CX, C.CY + C.DROOP - C.RY + 0.8, 6, 2.8);
+      g.fillStyle(OUT, 1);
+      g.fillEllipse(C.CX, C.CY + C.DROOP - C.RY + 0.8, 3.6, 1.6);
+      // gloss
+      g.save();
+      g.translateCanvas(24.5, 16.5);
+      g.rotateCanvas(-0.75);
+      g.fillStyle(0xffffff, 0.5);
+      g.fillEllipse(0, 0, 14, 5.6);
+      g.fillStyle(0xffffff, 0.8);
+      g.fillEllipse(-1.5, -0.4, 6, 2.2);
+      g.restore();
+      g.fillStyle(0xffffff, 0.6);
+      g.fillCircle(31, 11.5, 1);
     });
+
+    // ---- pilot body: head, helmet, goggles, face, jacket, scarf wrap
+    Effects.chuteTex(scene, keys.body, 28, 25, g => {
+      g.translateCanvas(0, 1);
+      // jacket
+      g.fillStyle(0x8f5d37, 1);
+      g.fillRoundedRect(8, 16, 12, 7, 3);
+      g.fillStyle(0xb98152, 0.8);
+      g.fillRoundedRect(9, 16.8, 3, 5, 1.5);
+      g.fillStyle(0x4b2c17, 1);
+      g.fillRect(8.6, 20.6, 10.8, 1.5);
+      g.fillStyle(0xe2b84a, 1);
+      g.fillRect(13, 20.4, 2, 1.9);
+      g.lineStyle(1.1, OUT, 1);
+      g.strokeRoundedRect(8, 16, 12, 7, 3);
+      // scarf wrap + knot
+      g.fillStyle(color, 1);
+      g.fillRoundedRect(7.6, 14.6, 12.8, 3.8, 1.9);
+      g.fillStyle(mix(color, 0x000000, 0.25), 1);
+      g.fillRect(8.4, 16.6, 11.2, 0.9);
+      g.fillStyle(mix(color, 0xffffff, 0.5), 0.8);
+      g.fillRoundedRect(9, 15.1, 6, 1, 0.5);
+      g.strokeRoundedRect(7.6, 14.6, 12.8, 3.8, 1.9);
+      g.fillStyle(color, 1);
+      g.fillCircle(19, 16.9, 2.3);
+      g.strokeCircle(19, 16.9, 2.3);
+      // head
+      g.fillStyle(0xf7cba1, 1);
+      g.fillCircle(14, 8, 7);
+      g.lineStyle(1.2, OUT, 1);
+      g.strokeCircle(14, 8, 7);
+      // ear flaps
+      g.fillStyle(0x6b3f21, 1);
+      g.fillEllipse(7.1, 10.2, 3.8, 6.4);
+      g.fillEllipse(20.9, 10.2, 3.8, 6.4);
+      g.lineStyle(1, OUT, 1);
+      g.strokeEllipse(7.1, 10.2, 3.8, 6.4);
+      g.strokeEllipse(20.9, 10.2, 3.8, 6.4);
+      g.fillStyle(0xd9b27a, 0.85);
+      g.fillEllipse(7.3, 11.4, 1.8, 3);
+      g.fillEllipse(20.7, 11.4, 1.8, 3);
+      // helmet cap
+      g.fillStyle(0x7b4a27, 1);
+      g.beginPath();
+      g.arc(14, 8, 7.5, Math.PI + 0.215, 2 * Math.PI - 0.215);
+      g.closePath();
+      g.fillPath();
+      g.fillStyle(0xb67a46, 0.85);
+      g.fillEllipse(10.5, 2.6, 5, 2.2);
+      g.fillStyle(0x4e2c15, 1);
+      g.fillRoundedRect(6.9, 5.7, 14.2, 1.6, 0.8);
+      g.lineStyle(1.2, OUT, 1);
+      g.beginPath();
+      g.arc(14, 8, 7.5, Math.PI + 0.215, 2 * Math.PI - 0.215);
+      g.closePath();
+      g.strokePath();
+      // goggles
+      g.fillStyle(0xd9a93a, 1);
+      g.fillRect(13, 4.5, 2, 1.2);
+      for (const gx of [10.6, 17.4]) {
+        g.fillStyle(0xd9a93a, 1);
+        g.fillCircle(gx, 5.1, 3.2);
+        g.lineStyle(1, OUT, 1);
+        g.strokeCircle(gx, 5.1, 3.2);
+        g.fillStyle(0x9fdcf5, 1);
+        g.fillCircle(gx, 5.1, 2.3);
+        g.fillStyle(0x4aa6d6, 0.55);
+        g.fillCircle(gx + 0.5, 5.7, 1.5);
+        g.fillStyle(0xffffff, 0.95);
+        g.fillCircle(gx - 0.8, 4.2, 0.9);
+      }
+      // face
+      g.fillStyle(0x2a1a14, 1);
+      g.fillEllipse(11.4, 10.4, 1.7, 2.4);
+      g.fillEllipse(16.6, 10.4, 1.7, 2.4);
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(11.7, 9.8, 0.55);
+      g.fillCircle(16.9, 9.8, 0.55);
+      g.fillStyle(0xff7f86, 0.6);
+      g.fillEllipse(9.2, 12.2, 2.8, 1.8);
+      g.fillEllipse(18.8, 12.2, 2.8, 1.8);
+      g.lineStyle(1, 0x7a3b2e, 1);
+      g.beginPath();
+      g.arc(14, 11.6, 2.1, 0.25 * Math.PI, 0.75 * Math.PI);
+      g.strokePath();
+    });
+
+    // ---- scarf tails (point right, knot at left)
+    Effects.chuteTex(scene, keys.scarf, 30, 17, g => {
+      const ribbon = (len: number, phase: number, col: number, w: number) => {
+        const top: { x: number; y: number }[] = [];
+        const bot: { x: number; y: number }[] = [];
+        for (let k = 0; k <= 12; k++) {
+          const x = 1 + ((len - 1) * k) / 12;
+          const yc = 8.5 + 2 * Math.sin(k * 0.9 + phase) * (k / 12 + 0.2);
+          const ww = w * (0.8 + (0.3 * k) / 12);
+          top.push({ x, y: yc - ww / 2 });
+          bot.push({ x, y: yc + ww / 2 });
+        }
+        const last = top.length - 1;
+        const notch = { x: top[last].x - 3, y: (top[last].y + bot[last].y) / 2 };
+        g.fillStyle(col, 1);
+        g.fillPoints([...top, notch, ...[...bot].reverse()], true, true);
+        g.lineStyle(1.1, mix(col, 0xfff1d0, 0.85), 0.9);
+        g.lineBetween(top[8].x, top[8].y, bot[8].x, bot[8].y);
+        g.lineStyle(0.9, mix(col, 0xffffff, 0.55), 0.7);
+        g.strokePoints(top.slice(1, 10).map(p => ({ x: p.x, y: p.y + 0.9 })), false, false);
+        g.lineStyle(1.1, OUT, 1);
+        g.strokePoints([...top, notch, ...[...bot].reverse()], true, true);
+      };
+      g.save();
+      g.translateCanvas(1, 8.5);
+      g.rotateCanvas(0.3);
+      g.translateCanvas(-1, -8.5);
+      ribbon(21, 1.7, mix(color, 0x000000, 0.3), 3.8);
+      g.restore();
+      ribbon(29, 0, color, 4.4);
+    });
+
+    // ---- colour-independent limbs
+    Effects.chuteTex(scene, 'chute-leg', 8, 15, g => {
+      g.fillStyle(0x5b4636, 1);
+      g.fillRoundedRect(1.5, 0.5, 5, 9, 1.5);
+      g.lineStyle(1, OUT, 1);
+      g.strokeRoundedRect(1.5, 0.5, 5, 9, 1.5);
+      g.fillStyle(0x3a2416, 1);
+      g.fillRoundedRect(0.7, 7.5, 6.6, 6.5, 2.5);
+      g.strokeRoundedRect(0.7, 7.5, 6.6, 6.5, 2.5);
+      g.fillStyle(0x8a5a3a, 0.9);
+      g.fillEllipse(2.6, 9.4, 1.8, 2.2);
+    });
+    Effects.chuteTex(scene, 'chute-arm', 6, 12.5, g => {
+      g.fillStyle(0x8f5d37, 1);
+      g.fillRoundedRect(0.5, 0.5, 5, 8, 2.2);
+      g.fillStyle(0x4b2c17, 1);
+      g.fillRect(0.8, 6.4, 4.4, 1.5);
+      g.lineStyle(1, OUT, 1);
+      g.strokeRoundedRect(0.5, 0.5, 5, 8, 2.2);
+      g.fillStyle(0x4a2e1a, 1);
+      g.fillCircle(3, 9.6, 2.4);
+      g.strokeCircle(3, 9.6, 2.4);
+      g.fillStyle(0x8a5a3a, 0.9);
+      g.fillCircle(2.2, 8.9, 0.8);
+    });
+    return keys;
+  }
+
+  parachute(x: number, y: number, color: number, groundY: number, onLanded?: () => void): void {
+    if (!this.alive) return;
+    const keys = Effects.ensureChuteTextures(this.scene, color);
+    const C = Effects.CANOPY;
+    const PS = FX.CHUTE_PILOT_SCALE;
+    const PIV = FX.CHUTE_PIVOT;
+    const GY = PIV + FX.CHUTE_LINE; // harness y inside root (root origin = swing pivot)
+    const FOOT = FX.CHUTE_FOOT;
+    const k = 1 / FX.CHUTE_TEX_SCALE;
+    const W = CONFIG.DESIGN_WIDTH;
+    const TAU = Math.PI * 2;
+    const lerp = Phaser.Math.Linear;
+
+    const baseX = clamp(x, 40, W - 40);
+    const dir = baseX < W / 2 ? 1 : -1;
+    const hLand = groundY - FOOT * PS;
+    const groundRoot = GY + FOOT * PS;
+    const drop = Math.max(0, hLand - y);
+    const total = FX.CHUTE_MIN_MS + (FX.CHUTE_MAX_MS - FX.CHUTE_MIN_MS) * clamp(drop / FX.CHUTE_FULL_DROP, 0, 1);
+    const popMs = Math.min(FX.CHUTE_POP_MS, total * 0.3);
+    const fallMs = total - popMs;
+    const apex = Math.min(Math.max(y - FX.CHUTE_POP_HEIGHT, Math.min(y, 24)), hLand - 6);
+
+    const mk = (key: string, ox: number, oy: number, px: number, py: number) =>
+      this.scene.add.image(px, py, key).setOrigin(ox, oy).setScale(k);
+    const scarf = mk(keys.scarf, 1 / 30, 0.5, 5, -0.1);
+    const legL = mk('chute-leg', 0.5, 0.03, -3.4, 4.4);
+    const legR = mk('chute-leg', 0.5, 0.03, 3.4, 4.4);
+    const body = mk(keys.body, 0.5, 18 / 25, 0, 0);
+    const armL = mk('chute-arm', 0.5, 0.1, -6.2, 0.8);
+    const armR = mk('chute-arm', 0.5, 0.1, 6.2, 0.8);
+    const pg = this.scene.add.container(0, GY, [scarf, legL, legR, body, armL, armR]);
+    const canopy = this.scene.add.image(0, 0, keys.canopy).setOrigin(0.5, (C.CY + C.DROOP) / C.H).setVisible(false);
+    const lines = this.scene.add.graphics();
+    const root = this.track(this.scene.add.container(baseX, y - GY, [lines, canopy, pg]));
+    root.setDepth(D.PLANE + 2);
+
+    const st = {
+      k: 0, h: y, spin: 0, pgs: 0.5, cx: 0.1, cy: 0.1, cyPos: GY - 6,
+      sway: 0, land: 0, sq: 0, stand: 0, wave: 0, hop: 0
+    };
+    const attach = Effects.canopyAttach();
+    const t0 = this.scene.time.now;
+    let fired = false;
+
+    const frame = () => {
+      if (!root.scene) return;
+      const t = (this.scene.time.now - t0) / 1000;
+      const nearK = clamp((hLand - st.h) / FX.CHUTE_SOFT_DIST, 0, 1);
+      const amp = st.sway * nearK;
+      const ph = (t * 1000 * TAU) / FX.CHUTE_SWAY_MS;
+      const swing = Math.sin(ph) * FX.CHUTE_SWAY_DEG * amp;
+      root.x = baseX + Math.sin(ph - 0.9) * FX.CHUTE_SWAY * amp;
+      root.y = st.h - GY;
+      root.angle = swing;
+
+      // canopy: unfurl scale, breathing, landing flop
+      const br = Math.sin((t * 1000 * TAU) / FX.CHUTE_BREATHE_MS);
+      const L = st.land;
+      let sx = st.cx * (1 + 0.04 * br * st.sway);
+      let sy = st.cy * (1 - 0.05 * br * st.sway);
+      sx = lerp(sx, sx * 1.22, L);
+      sy = lerp(sy, 0.26, L);
+      canopy.setPosition(dir * L * 34, lerp(st.cyPos, groundRoot, L));
+      canopy.setScale(sx * k, sy * k);
+      canopy.setAngle(-swing * 0.3 + dir * L * 8);
+
+      // pilot group
+      const stand = st.stand;
+      const kick = 1 - stand;
+      const s = PS * st.pgs;
+      pg.setScale(s * (1 + 0.12 * st.sq), s * (1 - 0.2 * st.sq));
+      pg.y = GY + FOOT * s * 0.2 * st.sq - st.hop;
+      pg.angle = st.spin - swing * 0.4;
+      legL.angle = (7 + 9 * Math.sin(t * TAU * 1.1)) * kick;
+      legR.angle = (-7 + 9 * Math.sin(t * TAU * 1.1 + 2.2)) * kick;
+      armL.angle = lerp(172 + 3 * Math.sin(t * TAU * 1.3), 8, stand);
+      armR.angle = lerp(-172 - 3 * Math.sin(t * TAU * 1.3 + 1), -145, stand) + 22 * Math.sin(t * TAU * 3.2) * st.wave;
+      scarf.angle = lerp(-34, 28, stand) + (13 * Math.sin(t * TAU * 2.9) + 6 * Math.sin(t * TAU * 5.3 + 1)) * (1 - 0.65 * stand) - swing * 0.5;
+      scarf.setScale(k * (1 + 0.12 * Math.sin(t * TAU * 2.9 + 1.2)), k * (1 + 0.18 * Math.sin(t * TAU * 3.7)));
+
+      // suspension lines: canopy rim -> shoulders
+      lines.clear();
+      if (canopy.visible && L < 1) {
+        lines.lineStyle(1.1, FX.CHUTE_LINE_COLOR, 0.9 * (1 - L));
+        const pc = Math.cos(pg.rotation);
+        const ps = Math.sin(pg.rotation);
+        const shoulder = (lx: number) => ({
+          x: pg.x + (lx * pc - 0.8 * ps) * pg.scaleX,
+          y: pg.y + (lx * ps + 0.8 * pc) * pg.scaleY
+        });
+        const sL = shoulder(-6.2);
+        const sR = shoulder(6.2);
+        const cc = Math.cos(canopy.rotation);
+        const cs = Math.sin(canopy.rotation);
+        attach.forEach((a, i) => {
+          const rx = a.x * sx;
+          const ry = a.y * sy;
+          const ax = canopy.x + rx * cc - ry * cs;
+          const ay = canopy.y + rx * cs + ry * cc;
+          const tgt = i < attach.length / 2 ? sL : sR;
+          lines.lineBetween(ax, ay, tgt.x, tgt.y);
+        });
+      }
+    };
+
+    const loop = this.tween({ targets: st, k: 1, duration: 1000, repeat: -1, onUpdate: frame });
+    frame();
+
+    const land = () => {
+      if (!root.scene || fired) return;
+      fired = true;
+      onLanded?.();
+      this.burst(root.x, groundY - 2, 'fx-puff', 6, {
+        speed: { min: 20, max: 70 },
+        angle: { min: 195, max: 345 },
+        scale: { start: 0.4, end: 1 },
+        alpha: { start: 0.5, end: 0 },
+        tint: 0xe0b067
+      }, D.PLANE + 1, 450);
+      this.tween({ targets: st, sway: 0, duration: 120 });
+      this.tween({
+        targets: st, sq: 1, duration: 100, ease: 'Quad.easeOut',
+        onComplete: () => this.tween({ targets: st, sq: 0, duration: 200, ease: 'Back.easeOut' })
+      });
+      this.tween({ targets: st, land: 1, duration: 320, ease: 'Quad.easeOut' });
+      this.tween({ targets: st, stand: 1, duration: 200, delay: 120 });
+      this.tween({ targets: st, wave: 1, duration: 120, delay: 300 });
+      this.tween({ targets: st, hop: 4, duration: 110, delay: 700, yoyo: true, repeat: 1, ease: 'Sine.easeOut' });
+      this.later(FX.CHUTE_LAND_HANG_MS, () => {
+        if (!root.scene) return;
+        this.tween({ targets: st, wave: 0, duration: 150 });
+        this.tween({
+          targets: root, alpha: 0, duration: FX.CHUTE_FADE_MS,
+          onComplete: () => {
+            loop.stop();
+            if (root.scene) root.destroy();
+          }
+        });
+      });
+    };
+
+    const fall = () => {
+      if (!root.scene) return;
+      st.spin = 0;
+      canopy.setVisible(true);
+      const o = FX.CHUTE_OPEN_MS;
+      this.tween({ targets: st, h: hLand, duration: fallMs, ease: 'Sine.easeInOut', onComplete: land });
+      // "fwump": stretch tall, squash wide, settle
+      this.tween({
+        targets: st, cx: 0.6, cy: 1.3, cyPos: PIV, duration: o * 0.3, ease: 'Quad.easeOut',
+        onComplete: () => this.tween({
+          targets: st, cx: 1.12, cy: 0.88, duration: o * 0.35, ease: 'Sine.easeInOut',
+          onComplete: () => this.tween({ targets: st, cx: 1, cy: 1, duration: o * 0.35, ease: 'Sine.easeOut' })
+        })
+      });
+      this.tween({ targets: st, sway: 1, delay: o * 0.3, duration: o * 1.2, ease: 'Sine.easeInOut' });
+    };
+
+    // pop out of the wreck with a spin
+    this.tween({ targets: st, h: apex, duration: popMs, ease: 'Quad.easeOut', onComplete: fall });
+    this.tween({ targets: st, spin: 360, duration: popMs, ease: 'Sine.easeOut' });
+    this.tween({ targets: st, pgs: 1, duration: popMs, ease: 'Back.easeOut' });
   }
 
   // ---------------------------------------------------------------- banner

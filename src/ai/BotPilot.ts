@@ -75,6 +75,9 @@ export class BotPilot {
     // ---- bookkeeping ----
     this.updateOmega(s, dt);
     this.updateFacing(s, dt);
+    // The plane reports how pitch input maps to rotation; trust that over inference
+    // (a half-loop flip leaves the plane inverted without changing the mapping).
+    this.facing = s.pitchSign;
     this.flipCooldown = Math.max(0, this.flipCooldown - dt);
     this.jitterTimer -= dt;
     this.blacklist = this.blacklist.filter(b => (b.t -= dt) > 0);
@@ -469,7 +472,6 @@ export class BotPilot {
           this.flipDir = heading > 0 ? -1 : 1;
           this.flipTimer = 0.12;
           this.flipCooldown = 1.2;
-          this.facing = this.flipDir;
           this.ignoreFacingObs = 0.5;
           out.up = false;
         }

@@ -42,6 +42,8 @@ export type PlaneSnapshot = {
   stallImminent: boolean;
   diving: boolean;
   flipping: boolean;
+  /** +1 if `up` rotates the nose counter-clockwise on screen (world angle increases), -1 if clockwise. */
+  pitchSign: 1 | -1;
   color: number;
   fireCooldownRatio: number; // 0 = ready, 1 = just fired
 };
